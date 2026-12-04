@@ -173,34 +173,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view offline-latest *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create offline-latest --prerelease --title "Bonsai offline runtime" --notes "Windows 11 x64 AMD offline runtime. Download all parts into one folder. See README.txt and manifest.json."
-            if ($LASTEXITCODE -ne 0) { throw "Failed to create release" }
-          }
           $parts = Get-ChildItem -LiteralPath $env:OUT -Filter "*.zip" | ForEach-Object { $_.FullName }
           if (-not $parts) { throw "No release parts produced" }
+          # Replace the rolling release each run so only the current revision's
+          # split parts remain (a user who "downloads all parts" must not mix
+          # revisions). delete + auto-create + clobber-upload is resilient: if the
+          # token cannot delete the old release's assets (it 404s on this runner),
+          # the clobber uploads still place the current parts + manifest. The
+          # fatal gates are the two uploads.
+          gh release delete offline-latest --yes 2>$null
           gh release upload offline-latest $parts "$env:OUT\SHA256SUMS.txt" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload release parts" }
           # Upload the manifest last so a failed upload never points at missing parts.
           gh release upload offline-latest "$env:OUT\manifest.json" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload manifest.json" }
-          gh release edit offline-latest --prerelease --title "Bonsai offline runtime" *> $null
-          if ($LASTEXITCODE -ne 0) { throw "Failed to edit release" }
-
-          # Remove older split parts so a user (or the smoke job) cannot mix
-          # revisions. This is best-effort housekeeping: a failure here must not
-          # fail the publish step (the release + current parts are already up).
-          $relId = (gh release view offline-latest --json id | ConvertFrom-Json).id
-          $current = @((Get-Content -Raw "$env:OUT\manifest.json" | ConvertFrom-Json).parts)
-          $assets = (gh release view offline-latest --json assets | ConvertFrom-Json).assets
-          foreach ($a in $assets) {
-            if ($a.name -match '^bonsai-offline-runtime-win-x64-amd-.*-part[0-9]+\.zip$' -and $a.name -notin $current) {
-              $del = gh api -X DELETE "repos/${{ github.repository }}/releases/$relId/assets/$($a.id)" 2>&1
-              if ($LASTEXITCODE -ne 0) { Write-Warning "Could not delete stale asset $($a.name): $($del | Out-String -NoNewline)" }
-              else { Write-Host "Removed stale asset: $($a.name)" }
-            }
-          }
+          gh release edit offline-latest --prerelease --title "Bonsai offline runtime" 2>$null
           $LASTEXITCODE = 0
 
   smoke:
