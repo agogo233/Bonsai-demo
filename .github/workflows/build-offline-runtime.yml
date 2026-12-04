@@ -175,13 +175,17 @@ jobs:
         run: |
           $parts = Get-ChildItem -LiteralPath $env:OUT -Filter "*.zip" | ForEach-Object { $_.FullName }
           if (-not $parts) { throw "No release parts produced" }
-          # Replace the rolling release each run so only the current revision's
-          # split parts remain (a user who "downloads all parts" must not mix
-          # revisions). delete + auto-create + clobber-upload is resilient: if the
-          # token cannot delete the old release's assets (it 404s on this runner),
-          # the clobber uploads still place the current parts + manifest. The
-          # fatal gates are the two uploads.
+          # Best-effort: replace the rolling release each run so only the current
+          # revision's split parts remain (a user who "downloads all parts" must not
+          # mix revisions). Deleting the release also reaps its stale assets. If the
+          # delete can't run, the view/create below keeps the existing release and the
+          # clobber uploads just refresh it.
           gh release delete offline-latest --yes 2>$null
+          gh release view offline-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create offline-latest --prerelease --title "Bonsai offline runtime" --notes "Windows 11 x64 AMD offline runtime. Download the two current parts listed in manifest.json into one folder. See README.txt."
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create release" }
+          }
           gh release upload offline-latest $parts "$env:OUT\SHA256SUMS.txt" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload release parts" }
           # Upload the manifest last so a failed upload never points at missing parts.
