@@ -121,19 +121,18 @@ jobs:
           # Open WebUI with CPU torch. The cpu backend resolves torch to a
           # "+cpu" local-version build that only exists on PyTorch's CPU wheel
           # index, but --emit-index-url writes only PyPI into the lock header.
+          # pip does not reliably consult an --extra-index-url declared *inside*
+          # a requirements file that also declares --index-url (behavior varies
+          # by pip version), so fetch the cpu torch wheel up front and hand it to
+          # the main download via --find-links, which every pip version honors.
           Invoke-Checked -What "uv export (webui)" -Cmd @("uv","export","--frozen","--extra","webui","--no-hashes","--no-emit-project","-o","$env:WORK\req-webui.in")
           Invoke-Checked -What "uv pip compile (webui)" -Cmd @("uv","pip","compile","$env:WORK\req-webui.in","--python-version",$env:PYTHON_VERSION,"--torch-backend","cpu","--emit-index-url","-o","$env:WORK\req-webui.lock")
           if (-not (Test-Path -LiteralPath "$env:WORK\req-webui.lock")) { throw "req-webui.lock was not created" }
-          # When a requirements file declares --index-url, pip does NOT merge a
-          # CLI --extra-index-url into its search, so point the CPU index into the
-          # lock itself (verified: CLI-only fails with "No matching distribution
-          # found for torch==2.10.0+cpu"; in-file resolves it).
-          $webuiLock = "$env:WORK\req-webui.lock"
-          if (-not (Select-String -LiteralPath $webuiLock -Pattern 'download\.pytorch\.org/whl/cpu' -Quiet)) {
-            $lines = @("--extra-index-url https://download.pytorch.org/whl/cpu") + (Get-Content -LiteralPath $webuiLock)
-            $lines | Set-Content -LiteralPath $webuiLock -Encoding utf8NoBOM
-          }
-          Invoke-Checked -What "pip download (webui)" -Cmd @("python","-m","pip","download","--only-binary=:all:","--dest","$wh\webui","-r","$webuiLock")
+          $torchPin = (Select-String -LiteralPath "$env:WORK\req-webui.lock" -Pattern '^torch==' | Select-Object -First 1).Line
+          if (-not $torchPin) { throw "no torch pin found in req-webui.lock" }
+          New-Item -ItemType Directory -Path "$wh\extra" -Force | Out-Null
+          Invoke-Checked -What "pip download (torch cpu)" -Cmd @("python","-m","pip","download","--no-deps","--only-binary=:all:","--dest","$wh\extra",$torchPin,"--index-url","https://download.pytorch.org/whl/cpu")
+          Invoke-Checked -What "pip download (webui)" -Cmd @("python","-m","pip","download","--only-binary=:all:","--find-links","$wh\extra","--dest","$wh\webui","-r","$env:WORK\req-webui.lock")
           Get-Content "$env:WORK\req-webui.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\webui\requirements.txt" -Encoding utf8
 
           # Jupyter code interpreter
