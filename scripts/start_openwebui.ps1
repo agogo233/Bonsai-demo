@@ -226,8 +226,10 @@ try {
         Write-Step "Starting llama-server on port $LlamaPort ..."
         $env:BONSAI_HOST = "127.0.0.1"
         $env:BONSAI_SPECULATIVE = "0"
-        $PowerShellExe = (Get-Command powershell.exe -ErrorAction SilentlyContinue).Source
-        if (-not $PowerShellExe) { $PowerShellExe = (Get-Command pwsh.exe -ErrorAction Stop).Source }
+        # Prefer pwsh 7 when available: the llama launcher's 5.1 branch passes
+        # --chat-template-kwargs with literal backslashes (small-model paths).
+        $PowerShellExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
+        if (-not $PowerShellExe) { $PowerShellExe = (Get-Command powershell.exe -ErrorAction Stop).Source }
         $LlamaProc = Start-Process -FilePath $PowerShellExe `
             -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$LlamaScript`"") `
             -WorkingDirectory $DemoDir -PassThru -WindowStyle Hidden `
@@ -241,6 +243,7 @@ try {
         while ($waited -lt $LlamaReadyTimeout) {
             if ($LlamaProc.HasExited) { break }
             if (Test-Http "http://localhost:$LlamaPort/health" 2) { $ready = $true; break }
+            if ($waited -gt 0 -and $waited % 30 -eq 0) { Write-Host "  ... still waiting for llama-server /health ($waited s)" -ForegroundColor DarkGray }
             Start-Sleep -Seconds 2
             $waited += 2
         }
@@ -254,6 +257,8 @@ try {
             Write-Info "llama-server ready on port $LlamaPort"
         } else {
             Write-Warn "llama-server did not answer /health within ${LlamaReadyTimeout}s; it may still be loading."
+            Show-LogTail $LlamaErr
+            Show-LogTail $LlamaLog
         }
     }
 

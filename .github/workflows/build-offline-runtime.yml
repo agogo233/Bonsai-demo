@@ -96,30 +96,50 @@ jobs:
           $wh = "$env:WORK\wheelhouse"
           New-Item -ItemType Directory -Path "$wh\base", "$wh\webui", "$wh\jupyter" -Force | Out-Null
 
+          # Run a native command, stream its output, and fail the step (with the
+          # captured output) if it exits non-zero. Without this, a failed uv step
+          # leaves an empty/missing lock and the later "No wheels in <bucket>" check
+          # hides the real error.
+          function Invoke-Checked {
+            param([Parameter(Mandatory)][string]$What, [Parameter(Mandatory)][string[]]$Cmd)
+            $rest = @()
+            if ($Cmd.Length -gt 1) { $rest = $Cmd[1..($Cmd.Length - 1)] }
+            & $Cmd[0] $rest 2>&1 | Tee-Object -Variable out | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "================ $What FAILED (exit $LASTEXITCODE) ================"
+              $out | Out-String | Write-Host
+              throw "$What failed with exit code $LASTEXITCODE"
+            }
+          }
+
           # base (model download only)
           @("huggingface-hub", "certifi>=2026.10.23") | Set-Content -LiteralPath "$env:WORK\req-base.in" -Encoding utf8
-          uv pip compile "$env:WORK\req-base.in" --python-version $env:PYTHON_VERSION -o "$env:WORK\req-base.lock"
-          python -m pip download --only-binary=:all: --dest "$wh\base" -r "$env:WORK\req-base.lock"
+          Invoke-Checked -What "uv pip compile (base)" -Cmd @("uv","pip","compile","$env:WORK\req-base.in","--python-version",$env:PYTHON_VERSION,"-o","$env:WORK\req-base.lock")
+          Invoke-Checked -What "pip download (base)" -Cmd @("python","-m","pip","download","--only-binary=:all:","--dest","$wh\base","-r","$env:WORK\req-base.lock")
           Get-Content "$env:WORK\req-base.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\base\requirements.txt" -Encoding utf8
 
           # Open WebUI with CPU torch. The cpu backend resolves torch to a
           # "+cpu" local-version build that only exists on PyTorch's CPU wheel
           # index, so pip download must be pointed there (the lock's index
           # header only carries PyPI).
-          uv export --frozen --extra webui --no-hashes --no-emit-project -o "$env:WORK\req-webui.in"
-          uv pip compile "$env:WORK\req-webui.in" --python-version $env:PYTHON_VERSION --torch-backend cpu --emit-index-url -o "$env:WORK\req-webui.lock"
-          python -m pip download --only-binary=:all: --dest "$wh\webui" -r "$env:WORK\req-webui.lock" --extra-index-url https://download.pytorch.org/whl/cpu
+          Invoke-Checked -What "uv export (webui)" -Cmd @("uv","export","--frozen","--extra","webui","--no-hashes","--no-emit-project","-o","$env:WORK\req-webui.in")
+          Invoke-Checked -What "uv pip compile (webui)" -Cmd @("uv","pip","compile","$env:WORK\req-webui.in","--python-version",$env:PYTHON_VERSION,"--torch-backend","cpu","--emit-index-url","-o","$env:WORK\req-webui.lock")
+          if (-not (Test-Path -LiteralPath "$env:WORK\req-webui.lock")) { throw "req-webui.lock was not created" }
+          Invoke-Checked -What "pip download (webui)" -Cmd @("python","-m","pip","download","--only-binary=:all:","--dest","$wh\webui","-r","$env:WORK\req-webui.lock","--extra-index-url","https://download.pytorch.org/whl/cpu")
           Get-Content "$env:WORK\req-webui.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\webui\requirements.txt" -Encoding utf8
 
           # Jupyter code interpreter
-          uv pip compile scripts\requirements-jupyter.txt --python-version $env:PYTHON_VERSION --emit-index-url -o "$env:WORK\req-jupyter.lock"
-          python -m pip download --only-binary=:all: --dest "$wh\jupyter" -r "$env:WORK\req-jupyter.lock"
+          Invoke-Checked -What "uv pip compile (jupyter)" -Cmd @("uv","pip","compile","scripts\requirements-jupyter.txt","--python-version",$env:PYTHON_VERSION,"--emit-index-url","-o","$env:WORK\req-jupyter.lock")
+          Invoke-Checked -What "pip download (jupyter)" -Cmd @("python","-m","pip","download","--only-binary=:all:","--dest","$wh\jupyter","-r","$env:WORK\req-jupyter.lock")
           Get-Content "$env:WORK\req-jupyter.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\jupyter\requirements.txt" -Encoding utf8
 
           $bad = Get-ChildItem -Path "$wh\webui" -File | Where-Object { $_.Name -match '^(nvidia|triton|cuda)' }
           if ($bad) { throw "CUDA wheels leaked into the CPU wheelhouse: $($bad.Name -join ', ')" }
           foreach ($b in @("base", "webui", "jupyter")) {
-            if (-not (Get-ChildItem -Path "$wh\$b" -Filter *.whl | Select-Object -First 1)) { throw "No wheels in $b" }
+            if (-not (Get-ChildItem -Path "$wh\$b" -Filter *.whl | Select-Object -First 1)) {
+              $n = (Get-ChildItem -Path "$wh\$b" -File -ErrorAction SilentlyContinue | Measure-Object).Count
+              throw "No wheels in $b (bucket has $n files)"
+            }
           }
 
       - name: Stage and split runtime

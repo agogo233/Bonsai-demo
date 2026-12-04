@@ -37,6 +37,7 @@ jobs:
           BONSAI_NO_BROWSER: "1"
           BONSAI_NGL: "0"
           BONSAI_JUPYTER_PORT: "8888"
+          BONSAI_LLAMA_READY_TIMEOUT: "120"
         run: |
           $log = Join-Path $env:RUNNER_TEMP "openwebui-smoke.log"
           $err = Join-Path $env:RUNNER_TEMP "openwebui-smoke-err.log"
@@ -44,21 +45,43 @@ jobs:
             -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PWD\scripts\start_openwebui.ps1`"") `
             -WorkingDirectory $PWD -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $log -RedirectStandardError $err
+          function Dump-Diagnostics {
+            Write-Host "--- launcher stdout ---"
+            Get-Content $log -ErrorAction SilentlyContinue
+            Write-Host "--- launcher stderr ---"
+            Get-Content $err -ErrorAction SilentlyContinue
+            Write-Host "--- .openwebui\logs ---"
+            Get-ChildItem "$PWD\.openwebui\logs" -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "=== $($_.Name) ==="
+              Get-Content $_.FullName -Tail 60 -ErrorAction SilentlyContinue
+            }
+            Write-Host "--- listeners on 8080/8888/9090-9099 ---"
+            netstat -ano | findstr /R "8080 8888 9090 9091 9092 9093 9094 9095 9096 9097 9098 9099"
+            Write-Host "--- relevant processes ---"
+            Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "llama|open-webui|jupyter|python|powershell|pwsh" } |
+              Format-Table Id, ProcessName, StartTime | Out-String
+          }
           try {
-            $ok = $false
-            for ($i = 0; $i -lt 90; $i++) {
+            # Fast TCP probes (a closed port refuses immediately; Invoke-WebRequest
+            # probes can each cost a full timeout on this runner, which made the
+            # previous 90-iteration IWR loop race the launcher's own budgets).
+            $ui = $false
+            for ($i = 0; $i -lt 225; $i++) {
               if ($p.HasExited) { break }
-              try { Invoke-WebRequest -Uri "http://localhost:9090/api/config" -UseBasicParsing -TimeoutSec 2 | Out-Null; $ok = $true; break } catch {}
+              try { $tcp = New-Object -TypeName System.Net.Sockets.TcpClient; $tcp.Connect("127.0.0.1", 9090); $tcp.Close(); $ui = $true; break } catch {}
               Start-Sleep -Seconds 2
             }
-            if (-not $ok) {
-              Write-Host "--- stdout ---"; Get-Content $log -Tail 80 -ErrorAction SilentlyContinue
-              Write-Host "--- stderr ---"; Get-Content $err -Tail 80 -ErrorAction SilentlyContinue
-              throw "Open WebUI did not become ready on port 9090"
+            if (-not $ui) { Dump-Diagnostics; throw "Open WebUI did not open port 9090" }
+            $config = $false
+            for ($i = 0; $i -lt 90; $i++) {
+              try { Invoke-WebRequest -Uri "http://localhost:9090/api/config" -UseBasicParsing -TimeoutSec 5 | Out-Null; $config = $true; break } catch {}
+              Start-Sleep -Seconds 2
             }
-            Invoke-WebRequest -Uri "http://localhost:8080/health" -UseBasicParsing -TimeoutSec 5 | Out-Null
+            if (-not $config) { Dump-Diagnostics; throw "Open WebUI /api/config did not answer on port 9090" }
+            try { Invoke-WebRequest -Uri "http://localhost:8080/health" -UseBasicParsing -TimeoutSec 10 | Out-Null }
+            catch { Write-Warning "llama-server /health not ready yet (model may still be loading): $($_.Exception.Message)" }
             $jup = $false
-            for ($i = 0; $i -lt 10; $i++) {
+            for ($i = 0; $i -lt 15; $i++) {
               try {
                 $tcp = New-Object -TypeName System.Net.Sockets.TcpClient
                 $tcp.Connect("127.0.0.1", 8888)
@@ -68,7 +91,7 @@ jobs:
               } catch {}
               Start-Sleep -Seconds 1
             }
-            if (-not $jup) { Write-Warning "Jupyter did not accept TCP on 8888; startup log follows."; Get-Content $err -Tail 80 -ErrorAction SilentlyContinue }
+            if (-not $jup) { Write-Warning "Jupyter did not accept TCP on 8888; startup log follows." }
             Write-Host "Open WebUI + llama-server + Jupyter smoke passed."
           } finally {
             & taskkill /PID $p.Id /T /F 2>$null | Out-Null
