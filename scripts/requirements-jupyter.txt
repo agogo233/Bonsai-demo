@@ -1,0 +1,13 @@
+# Open WebUI code-interpreter environment (Windows/Linux/macOS).
+# Shared by setup.sh, setup.ps1, and the offline runtime CI.
+jupyter-server<3
+ipykernel
+matplotlib
+numpy
+pandas
+scipy
+sympy
+pillow
+requests
+yfinance
+certifi>=2026.10.23

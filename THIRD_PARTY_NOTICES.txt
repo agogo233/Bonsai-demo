@@ -1,0 +1,37 @@
+Bonsai demo offline runtime - third-party notices
+=================================================
+
+This package redistributes or references the following components. Keep this
+file with the extracted runtime.
+
+llama.cpp (PrismML fork)
+  License: MIT
+  https://github.com/PrismML-Eng/llama.cpp
+
+TheRock / ROCm runtime components
+  Files: amdhip64_7.dll, rocm_kpack.dll, amd_comgr.dll
+  Source: https://repo.amd.com/rocm/whl-multi-arch/
+  ROCm/TheRock license information is included in the upstream distribution.
+  Review AMD's terms before redistributing this runtime package.
+
+uv
+  License: MIT / Apache-2.0
+  https://github.com/astral-sh/uv
+
+CPython (python-build-standalone)
+  License: PSF License
+  https://github.com/astral-sh/python-build-standalone
+
+Open WebUI
+  License: BSD-3-Clause (see the open-webui package metadata)
+  https://github.com/open-webui/open-webui
+
+PyTorch (CPU build)
+  License: BSD-3-Clause
+  https://pytorch.org
+
+Jupyter, NumPy, pandas, SciPy, SymPy, Matplotlib, Pillow, yfinance, requests
+  Licenses: respective upstream open-source licenses.
+
+Bonsai 2.5 27B model weights are NOT included in this package; they are
+downloaded separately from Hugging Face under their model license.

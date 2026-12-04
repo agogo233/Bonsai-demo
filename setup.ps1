@@ -4,6 +4,7 @@
 $ErrorActionPreference = "Stop"
 
 $PythonVersion = "3.11"
+. (Join-Path $PSScriptRoot "scripts\env_bundles.ps1")
 $VenvDir = Join-Path $PSScriptRoot ".venv"
 $VenvPy  = Join-Path $VenvDir "Scripts\python.exe"
 
@@ -69,10 +70,10 @@ function Refresh-SessionPath {
 function Find-CompatiblePython {
     $pyLauncher = Get-Command py -CommandType Application -ErrorAction SilentlyContinue
     if ($pyLauncher) {
-        foreach ($minor in @("3.13", "3.12", "3.11")) {
+        foreach ($minor in @("3.11", "3.12")) {
             try {
                 $out = & $pyLauncher.Source "-$minor" --version 2>&1 | Out-String
-                if ($out -match "Python (3\.1[1-3])\.\d+") {
+                if ($out -match "Python (3\.1[1-2])\.\d+") {
                     $resolvedExe = (& $pyLauncher.Source "-$minor" -c "import sys; print(sys.executable)" 2>$null | Out-String).Trim()
                     if ($resolvedExe -and (Test-Path $resolvedExe)) {
                         return @{ Version = $Matches[1]; Path = $resolvedExe }
@@ -86,7 +87,7 @@ function Find-CompatiblePython {
             if (-not $cmd.Source -or $cmd.Source -like "*\WindowsApps\*") { continue }
             try {
                 $out = & $cmd.Source --version 2>&1 | Out-String
-                if ($out -match "Python (3\.1[1-3])\.\d+") {
+                if ($out -match "Python (3\.1[1-2])\.\d+") {
                     return @{ Version = $Matches[1]; Path = $cmd.Source }
                 }
             } catch {}
@@ -162,6 +163,13 @@ Write-Host "[OK] uv found." -ForegroundColor Green
 
 # ── 4. Create venv ──
 Write-Host "==> Setting up Python environment ..." -ForegroundColor Cyan
+if (Test-Path $VenvPy) {
+    $existingVer = (& $VenvPy -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null | Out-String).Trim()
+    if ($existingVer -notmatch '^3\.1[12]$') {
+        Write-Host "[WARN] Existing .venv uses Python '$existingVer' (requires-python is <3.13); recreating." -ForegroundColor Yellow
+        Remove-Item -LiteralPath $VenvDir -Recurse -Force
+    }
+}
 if (Test-Path $VenvPy) {
     Write-Host "[OK] Existing venv found." -ForegroundColor Green
 } else {
@@ -263,9 +271,17 @@ function Download-GgufModel($Family, $Size) {
         # Every Bonsai 2.5 band needs the fork's kernels. Fetch the band the
         # installed backend runs fastest, in its -mtp build (built-in draft
         # head, +0.2 GiB, inert unless drafting is enabled). Mirrors
-        # select_model_gguf in scripts/common.sh.
-        $cudaLike = (Test-Path (Join-Path $PSScriptRoot "bin\cuda")) -or (Test-Path (Join-Path $PSScriptRoot "bin\hip"))
-        $otherBin = (Test-Path (Join-Path $PSScriptRoot "bin\vulkan")) -or (Test-Path (Join-Path $PSScriptRoot "bin\cpu"))
+        # select_model_gguf in scripts/common.sh. An explicit
+        # BONSAI_LLAMA_BACKEND override wins over the detected GPU; a stale
+        # bin\cuda or bin\hip directory from an older setup must not skew the
+        # choice.
+        $SelBackend = $GpuType
+        if ($env:BONSAI_LLAMA_BACKEND -and $env:BONSAI_LLAMA_BACKEND -ne "auto") {
+            $SelBackend = $env:BONSAI_LLAMA_BACKEND.ToLowerInvariant()
+            if ($SelBackend -eq "rocm") { $SelBackend = "hip" }
+        }
+        $cudaLike = $SelBackend -in @("cuda", "hip")
+        $otherBin = $SelBackend -eq "vulkan"
         $patterns = if ($cudaLike) { @("*-PTQ1_0-mtp.gguf") }
                     elseif ($otherBin) { @("*-PQ2_0-mtp.gguf") }
                     else { @("*-PQ2_0-mtp.gguf", "*-PTQ1_0-mtp.gguf") }
@@ -489,6 +505,136 @@ if ($GpuType -eq "hip") {
 # Record the installed release so a future setup detects a version bump and
 # refreshes the binaries instead of keeping the old ones.
 if ($BinDir) { $finalStamp = if ($GpuType -eq "cuda") { "$ReleaseTag cuda-$CudaTag" } else { $ReleaseTag }; Set-Content -Path (Join-Path $BinDir ".llama_release") -Value $finalStamp -NoNewline -Encoding utf8 }
+
+
+# ── 9. Optional Open WebUI + Jupyter code interpreter ───────────────────────
+# Windows online setup defaults to llama-server only. Set BONSAI_OPENWEBUI=1 to
+# install the optional agentic UI; the offline runtime package enables it.
+$BonsaiOpenWebUI = if ($env:BONSAI_OPENWEBUI) { $env:BONSAI_OPENWEBUI } else { "0" }
+$BonsaiCodeInterpreter = if ($env:BONSAI_CODE_INTERPRETER) { $env:BONSAI_CODE_INTERPRETER } else { "1" }
+$BundleMode = if ($env:BONSAI_ENV_BUNDLE) { $env:BONSAI_ENV_BUNDLE.ToLowerInvariant() } else { "auto" }
+if ($BundleMode -notin @("auto", "off", "required")) {
+    Write-Host "[ERR] Unknown BONSAI_ENV_BUNDLE='$BundleMode'. Valid values: auto, off, required" -ForegroundColor Red
+    exit 1
+}
+
+$BundlePath = $null
+if ($BundleMode -eq "required" -and -not $env:BONSAI_ENV_BUNDLE_PATH) {
+    Write-Host "[ERR] BONSAI_ENV_BUNDLE=required but BONSAI_ENV_BUNDLE_PATH is not set." -ForegroundColor Red
+    exit 1
+}
+if ($env:BONSAI_ENV_BUNDLE_PATH -and $BundleMode -ne "off") {
+    try {
+        $BundlePath = Resolve-BonsaiBundlePath $env:BONSAI_ENV_BUNDLE_PATH
+        Assert-BonsaiBundleLayout -BundleRoot $BundlePath -RequiredDirs @("wheelhouse\base")
+        Write-Host "[OK] Offline dependency bundle: $BundlePath" -ForegroundColor Green
+    } catch {
+        if ($BundleMode -eq "required") {
+            Write-Host "[ERR] BONSAI_ENV_BUNDLE=required but the bundle is unusable: $_" -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "[WARN] Ignoring unusable dependency bundle: $_" -ForegroundColor Yellow
+        $BundlePath = $null
+    }
+}
+
+$UvExe = (Get-Command uv -ErrorAction SilentlyContinue).Source
+$VenvWebUiDir = Join-Path $PSScriptRoot ".venv-webui"
+$VenvWebUiPy = Join-Path $VenvWebUiDir "Scripts\python.exe"
+$VenvJupyterDir = Join-Path $PSScriptRoot ".venv-jupyter"
+$VenvJupyterPy = Join-Path $VenvJupyterDir "Scripts\python.exe"
+
+function Install-OfflineOrOnlineVenv {
+    param(
+        [string]$VenvDir,
+        [string]$VenvPy,
+        [string]$BundleName,
+        [string]$MarkerFile,
+        [string]$OnlineRequirements,
+        [string]$InstallRoot
+    )
+
+    if ((Test-Path -LiteralPath $MarkerFile) -and (Test-Path -LiteralPath $VenvPy)) {
+        $ver = (& $VenvPy -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null | Out-String).Trim()
+        if ($ver -match '^3\.1[12]$') {
+            Write-Host "[OK] Existing $VenvDir found." -ForegroundColor Green
+            return $true
+        }
+        Write-Host "[WARN] Existing $VenvDir uses Python '$ver' (needs 3.11/3.12); rebuilding." -ForegroundColor Yellow
+    }
+    if (Test-Path -LiteralPath $VenvDir) {
+        Write-Host "[WARN] Removing incomplete $VenvDir ..." -ForegroundColor Yellow
+        Remove-Item -LiteralPath $VenvDir -Recurse -Force
+    }
+    $pythonSpec = "3.11"
+    & $UvExe venv $VenvDir --python $pythonSpec
+    if ($LASTEXITCODE -ne 0) { Write-Host "[WARN] Could not create $VenvDir." -ForegroundColor Yellow; return $false }
+
+    if ($BundlePath) {
+        $wh = Join-Path $BundlePath "wheelhouse\$BundleName"
+        $req = Join-Path $wh "requirements.txt"
+        try {
+            Install-BonsaiWheelhouse -UvExe $UvExe -VenvPython $VenvPy -WheelhouseDir $wh -RequirementsFile $req
+            Write-Host "[OK] Installed $BundleName from offline bundle." -ForegroundColor Green
+            return $true
+        } catch {
+            if ($BundleMode -eq "required") { throw "Offline $BundleName install failed: $_" }
+            Write-Host "[WARN] Offline $BundleName install failed; falling back to online: $_" -ForegroundColor Yellow
+        }
+    }
+
+    Push-Location $InstallRoot
+    $oldTorch = $env:UV_TORCH_BACKEND
+    try {
+        $env:UV_TORCH_BACKEND = "cpu"
+        if ($BundleName -eq "webui") {
+            & $UvExe pip install --python $VenvPy --torch-backend cpu ".[webui]"
+        } else {
+            & $UvExe pip install --python $VenvPy -r $OnlineRequirements
+        }
+        if ($LASTEXITCODE -ne 0) {
+            if ($BundleMode -eq "required") { throw "Online $BundleName install failed." }
+            Write-Host "[WARN] Online $BundleName install failed." -ForegroundColor Yellow
+            return $false
+        }
+    } finally {
+        if ($null -eq $oldTorch) { Remove-Item Env:UV_TORCH_BACKEND -ErrorAction SilentlyContinue } else { $env:UV_TORCH_BACKEND = $oldTorch }
+        Pop-Location
+    }
+    return $true
+}
+
+if ($BonsaiOpenWebUI -ne "0") {
+    if ($WinArch -eq "arm64") {
+        Write-Host "[WARN] Open WebUI/Jupyter are not packaged for Windows ARM64 yet; skipping." -ForegroundColor Yellow
+    } else {
+        Write-Host "==> Setting up Open WebUI (.venv-webui) ..." -ForegroundColor Cyan
+        $webUiOk = Install-OfflineOrOnlineVenv -VenvDir $VenvWebUiDir -VenvPy $VenvWebUiPy `
+            -BundleName "webui" -MarkerFile (Join-Path $VenvWebUiDir "Scripts\open-webui.exe") `
+            -OnlineRequirements "" -InstallRoot $PSScriptRoot
+        if ($webUiOk -and (Test-Path -LiteralPath $VenvWebUiPy)) {
+            if (-not $BundlePath) { & $UvExe pip install --python $VenvWebUiPy "certifi>=2026.10.23" 2>&1 | Out-Null }
+            Write-Host "[OK] Open WebUI environment ready." -ForegroundColor Green
+        } else {
+            Write-Host "[WARN] Open WebUI environment is unavailable; llama-server still works." -ForegroundColor Yellow
+        }
+
+        if ($BonsaiCodeInterpreter -ne "0") {
+            Write-Host "==> Setting up code-interpreter venv (.venv-jupyter) ..." -ForegroundColor Cyan
+            $jupOk = Install-OfflineOrOnlineVenv -VenvDir $VenvJupyterDir -VenvPy $VenvJupyterPy `
+                -BundleName "jupyter" -MarkerFile (Join-Path $VenvJupyterDir "Scripts\jupyter.exe") `
+                -OnlineRequirements (Join-Path $PSScriptRoot "scripts\requirements-jupyter.txt") -InstallRoot $PSScriptRoot
+            if ($jupOk -and (Test-Path -LiteralPath $VenvJupyterPy)) {
+                if (-not $BundlePath) { & $UvExe pip install --python $VenvJupyterPy "certifi>=2026.10.23" 2>&1 | Out-Null }
+                Write-Host "[OK] Code-interpreter environment ready." -ForegroundColor Green
+            } else {
+                Write-Host "[WARN] Code-interpreter environment is unavailable." -ForegroundColor Yellow
+            }
+        }
+    }
+} else {
+    Write-Host "[INFO] Skipping Open WebUI and code interpreter (BONSAI_OPENWEBUI=0)." -ForegroundColor Yellow
+}
 
 # ── Done ──
 Write-Host ""

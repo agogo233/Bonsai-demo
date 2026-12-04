@@ -171,6 +171,23 @@ Then start the server and open http://localhost:8080:
 .\scripts\start_llama_server.ps1
 ```
 
+Open WebUI is optional on Windows and is off by default for the online setup
+(it adds a few GB). Enable it with:
+
+```powershell
+$env:BONSAI_OPENWEBUI = "1"
+.\setup.ps1
+.\scripts\start_openwebui.ps1
+```
+
+For AMD Windows 11 x64, a complete offline runtime is published as split
+GitHub Releases assets (no PyPI/HIP SDK needed; the AMD driver is still
+required). Extract part1 and part2 into the same folder, then run
+`start.cmd -DownloadModel` (a .bat launcher that bypasses the PowerShell
+execution policy; `run.ps1` works too if your policy allows scripts). The
+model is downloaded separately from Hugging Face. See the latest
+`offline-latest` release and [scripts/offline/README.txt](scripts/offline/README.txt).
+
 ---
 
 ## Speed Benchmarks
@@ -415,7 +432,7 @@ For earlier-model memory tables, see [Bonsai 1 context and memory](Bonsai1_READM
 ./scripts/start_openwebui.sh
 ```
 
-`setup.sh` installs it for you; the script starts the backend, seeds the demo (tools, model settings, demo database), and opens **http://localhost:9090**. Backends, what to try, and customizing: [OPENWEBUI.md](OPENWEBUI.md).
+`setup.sh` installs it for you; the script starts the backend, seeds the demo (tools, model settings, demo database), and opens **http://localhost:9090**. On Windows, set `$env:BONSAI_OPENWEBUI = "1"` before `setup.ps1`, then run `.\scripts\start_openwebui.ps1`. Backends, what to try, and customizing: [OPENWEBUI.md](OPENWEBUI.md).
 
 ---
 
@@ -554,7 +571,9 @@ Bonsai-demo/
 │   ├── start_llama_server.sh       # llama.cpp server (port 8080)
 │   ├── start_llama_server.ps1      # llama.cpp server (Windows PowerShell)
 │   ├── start_mlx_server.sh         # MLX server (port 8081)
-│   ├── start_openwebui.sh          # Open WebUI + auto-starts backends
+│   ├── start_openwebui.sh          # Open WebUI + auto-starts backends (Linux/macOS)
+│   ├── start_openwebui.ps1         # Open WebUI + auto-starts backends (Windows)
+│   ├── offline/                    # Windows offline runtime bootstrap/run/verify
 │   ├── openwebui/                  # Open WebUI demo tools + seeding
 │   ├── build_mac.sh                # Build llama.cpp for Mac
 │   ├── build_cpu_linux.sh          # Build llama.cpp for Linux (CPU only)

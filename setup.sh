@@ -413,7 +413,7 @@ if [ "${BONSAI_CODE_INTERPRETER:-1}" != "0" ]; then
         info "code-interpreter venv already present."
     elif uv venv "$JUP_VENV" --python "$PYTHON_VERSION" >/dev/null 2>&1 \
         && uv pip install --python "$JUP_VENV/bin/python" \
-            jupyter-server ipykernel matplotlib numpy pandas scipy sympy pillow requests yfinance "certifi>=2026.10.23"; then
+            -r "$SCRIPT_DIR/scripts/requirements-jupyter.txt"; then
         info "code-interpreter venv ready (.venv-jupyter)."
     else
         warn "code-interpreter venv setup failed — Open WebUI code execution will be unavailable."

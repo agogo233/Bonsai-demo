@@ -6,6 +6,8 @@
 - [The model allocates huge memory or the machine freezes at startup](#the-model-allocates-huge-memory-or-the-machine-freezes-at-startup)
 - [M5 Mac on macOS 26.2/26.3: Metal compile errors, then out-of-memory](#m5-mac-on-macos-262263-metal-compile-errors-then-out-of-memory)
 - [Windows setup selects Vulkan or CPU instead of CUDA](#windows-setup-selects-vulkan-or-cpu-instead-of-cuda)
+- [Windows Open WebUI / offline runtime](#windows-open-webui--offline-runtime)
+- [AMD RX 7900 XT / gfx1100 on Windows](#amd-rx-7900-xt--gfx1100-on-windows)
 - [CUDA source build runs out of memory or freezes](#cuda-source-build-runs-out-of-memory-or-freezes)
 - [Metal fails to initialize on Apple M5 (macOS 26.2–26.4)](#metal-fails-to-initialize-on-apple-m5-macos-262264)
 
@@ -93,3 +95,19 @@ uv pip install --python .venv\Scripts\python.exe "certifi>=2026.10.23"
 ```
 
 Restart the servers afterward. These commands only update certifi as needed and do not download models. Updated setup scripts also enforce this minimum when rerun. Rebuild any containers or other environments you maintain separately with a patched certifi bundle.
+
+## Windows Open WebUI / offline runtime
+
+**Open WebUI on Windows:** run `$env:BONSAI_OPENWEBUI = "1"; .\setup.ps1`, then `.\scripts\start_openwebui.ps1`. The online setup defaults to `0` because the UI plus Jupyter adds a few GB. The offline runtime package enables it by default.
+
+**Fully offline AMD runtime:** download every `offline-latest` release part into one folder, extract part1 and part2 into the same directory, then run `start.cmd -DownloadModel` (the .bat launcher bypasses the PowerShell execution policy; `run.ps1 -DownloadModel` works too if your policy allows scripts). Do not extract the parts into different folders. Verify `SHA256SUMS.txt` first. The package includes Python, Open WebUI/Jupyter wheels, the llama.cpp HIP/Vulkan/CPU binaries, and the HIP runtime DLLs; it does not include the AMD display driver or model weights.
+
+**HIP fails after extraction:** try `start.cmd -Backend vulkan`. The HIP DLLs must stay next to `bin\hip\llama-server.exe` so Windows loads them instead of an older `amdhip64_7.dll` from `System32`.
+
+**Code interpreter safety:** the Jupyter work directory is under `%LOCALAPPDATA%\BonsaiDemo` rather than the repo, and secrets are removed from its environment. This is hardening, not a jail: model-generated code still runs as your user and can read absolute paths. Only enable it on trusted prompts/machines.
+
+## AMD RX 7900 XT / gfx1100 on Windows
+
+RX 7900 XT is `gfx1100` (RDNA3, 20GB). The pinned PrismML HIP build includes `gfx1100` (and gfx1030/1031/1032/1035, gfx1101/1102/1103, gfx1150/1151, gfx1200/1201). The offline runtime's CI checks that the HIP zip carries `rocblas\library\*gfx1100*`.
+
+20GB is enough to fully offload Bonsai 2.5 27B (~6GB of weights plus the vision projector). Use the default `PTQ1_0-mtp` band first. If prefill is the bottleneck, try the optional `PQ2_0-mtp` file with `BONSAI_GGUF`. There is no Windows 7900 XT benchmark in this repo; measure with the response `timings` object and check `/props` for the backend. Keep a recent Adrenalin driver installed.

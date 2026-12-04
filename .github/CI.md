@@ -7,6 +7,8 @@
 | **Platform smoke tests** | No | `smoke-test` | Actions > Manual platform smoke tests > Run workflow |
 | **Build from source** | No | `build-test` | Actions > Build from source smoke tests > Run workflow |
 | **Em-dash check** | Push to `master` | `check-em-dash` | Actions > Check scripts for em dashes > Run workflow |
+| **Windows AMD offline runtime** | No | None | Actions > Build Windows AMD offline runtime > Run workflow |
+| **Windows Open WebUI smoke** | No | None | Actions > Windows Open WebUI smoke > Run workflow |
 
 ## PR Labels
 
@@ -70,3 +72,18 @@ Always-on (run every time):
 | `macos-metal` | `macos-14` | `build_mac.sh` | Metal + CPU (Apple Silicon) |
 | `macos-intel` | `macos-15-intel` | `build_mac.sh` | CPU only (Intel) |
 
+
+
+## Windows AMD Offline Runtime
+
+`build-offline-runtime.yml` builds a self-contained Windows 11 x64 AMD runtime
+(portable Python, Open WebUI/Jupyter wheelhouses, llama.cpp HIP/Vulkan/CPU
+binaries, TheRock HIP runtime DLLs) and publishes split assets to the
+`offline-latest` prerelease.
+
+- Inputs: `publish` (`release` or `none`), `smoke`, `llama_tag`, `rocm_version`, `revision`.
+- Parts must stay below 1.8 GiB each (GitHub Release limit is 2 GiB).
+- The manifest is uploaded last so a failed upload never points at missing parts.
+- `smoke` downloads the published parts, extracts both into one directory, runs
+  `bootstrap.ps1`, imports the offline packages, and checks the HIP DLLs/gfx1100 kernels.
+- The runner has no AMD GPU, so actual HIP inference is validated on user hardware.

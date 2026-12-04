@@ -217,6 +217,9 @@ mlx/
 .brave_key
 .venv-vlm/
 .venv-jupyter/
+offline-dist/
+.offline-build/
+.venv-webui/
 .openwebui/
 .webui_secret_key
 .DS_Store

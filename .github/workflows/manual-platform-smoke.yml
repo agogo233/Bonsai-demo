@@ -46,6 +46,8 @@ permissions:
 
 env:
   BONSAI_MODEL: "1.7B"
+  BONSAI_OPENWEBUI: "0"
+  BONSAI_CODE_INTERPRETER: "0"
 
 jobs:
   download-model:

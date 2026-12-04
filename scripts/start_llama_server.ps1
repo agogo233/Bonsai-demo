@@ -79,10 +79,26 @@ $BinCandidates = @(
     "llama.cpp\build\bin\Release\llama-server.exe",
     "llama.cpp\build\bin\llama-server.exe"
 )
+$BackendOverride = if ($env:BONSAI_LLAMA_BACKEND) { $env:BONSAI_LLAMA_BACKEND.ToLowerInvariant() } else { "auto" }
+if ($BackendOverride -eq "rocm") { $BackendOverride = "hip" }
+if ($BackendOverride -notin @("auto", "cuda", "hip", "vulkan", "cpu")) {
+    Write-Host "[ERR] Unknown BONSAI_LLAMA_BACKEND='$BackendOverride'. Valid values: auto, cuda, hip, vulkan, cpu" -ForegroundColor Red
+    exit 1
+}
 $Model = $null
 $BinRel = $null
-foreach ($cand in $BinCandidates) {
-    if (Test-Path (Join-Path $DemoDir $cand)) { $BinRel = $cand; break }
+if ($BackendOverride -ne "auto") {
+    $forced = "bin\$BackendOverride\llama-server.exe"
+    if (Test-Path (Join-Path $DemoDir $forced)) {
+        $BinRel = $forced
+    } else {
+        Write-Host "[ERR] BONSAI_LLAMA_BACKEND=$BackendOverride requested but $forced is missing." -ForegroundColor Red
+        exit 1
+    }
+} else {
+    foreach ($cand in $BinCandidates) {
+        if (Test-Path (Join-Path $DemoDir $cand)) { $BinRel = $cand; break }
+    }
 }
 $Pq2Ready = $BinRel -notlike "bin\vulkan\*"
 # PTQ1_0 decodes fastest on CUDA-class GPUs; PQ2_0 everywhere else.
@@ -117,6 +133,16 @@ foreach ($qp in $tryPatterns) {
         Select-Object -First 1
     if ($Model) { break }
 }
+if ($env:BONSAI_GGUF) {
+    $customPath = if ([IO.Path]::IsPathRooted($env:BONSAI_GGUF)) { $env:BONSAI_GGUF } else { Join-Path $DemoDir $env:BONSAI_GGUF }
+    if (-not (Test-Path -LiteralPath $customPath -PathType Leaf)) {
+        Write-Host "[ERR] BONSAI_GGUF not found: $customPath" -ForegroundColor Red
+        exit 1
+    }
+    $Model = Get-Item -LiteralPath $customPath
+    $ModelDir = Split-Path $Model.FullName -Parent
+}
+
 if (-not $Model) {
     Write-Host "[ERR] No model file found for $Display in $ModelDir" -ForegroundColor Red
     Write-Host "      Run .\setup.ps1 first." -ForegroundColor Yellow
@@ -124,7 +150,16 @@ if (-not $Model) {
 }
 
 # Vision: use the multimodal projector when present (27B is a VLM).
-$Mmproj = Get-ChildItem -Path $ModelDir -Filter *mmproj*.gguf -File -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($env:BONSAI_MMPROJ) {
+    $customMmproj = if ([IO.Path]::IsPathRooted($env:BONSAI_MMPROJ)) { $env:BONSAI_MMPROJ } else { Join-Path $DemoDir $env:BONSAI_MMPROJ }
+    if (-not (Test-Path -LiteralPath $customMmproj -PathType Leaf)) {
+        Write-Host "[ERR] BONSAI_MMPROJ not found: $customMmproj" -ForegroundColor Red
+        exit 1
+    }
+    $Mmproj = Get-Item -LiteralPath $customMmproj
+} else {
+    $Mmproj = Get-ChildItem -Path $ModelDir -Filter *mmproj*.gguf -File -ErrorAction SilentlyContinue | Select-Object -First 1
+}
 if ($BonsaiModel -eq "27B" -and -not $Mmproj) {
     Write-Host "[WARN] No mmproj file found in $ModelDir - image input disabled." -ForegroundColor Yellow
     Write-Host "       Re-run setup.ps1 to fetch it." -ForegroundColor Yellow
@@ -301,6 +336,7 @@ if ($BonsaiModel -eq "27B" -or $BonsaiFamily -eq "bonsai2") {
     if (Test-Path $WebuiConfig) { $ServerArgs += @("--webui-config-file", $WebuiConfig) }
 }
 
+if ($env:BONSAI_LLAMA_VERBOSE -eq "1") { $ServerArgs += "-v" }
 $EffCtx = if ($BonsaiModel -eq "27B" -or $BonsaiFamily -eq "bonsai2") { $Ctx } else { $CtxDefault }
 Write-Host "  Context: -c $EffCtx (override with BONSAI_CTX, 0 = auto)"
 try {

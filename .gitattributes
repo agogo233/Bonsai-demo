@@ -1,0 +1,3 @@
+# Batch launchers must keep CRLF on every platform (cmd.exe parsing).
+*.cmd text eol=crlf
+*.bat text eol=crlf

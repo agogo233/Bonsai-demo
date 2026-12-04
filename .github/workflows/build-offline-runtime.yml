@@ -1,0 +1,227 @@
+name: Build Windows AMD offline runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to the offline-latest GitHub Release"
+        type: choice
+        options: [release, none]
+        default: release
+      smoke:
+        description: "Download the published release and run the offline smoke test"
+        type: boolean
+        default: true
+      llama_tag:
+        description: "llama.cpp release tag"
+        type: string
+        default: prism-b12220-41c86f7
+      rocm_version:
+        description: "TheRock core wheel version"
+        type: string
+        default: "7.14.0"
+      revision:
+        description: "Asset revision suffix (default: date-time)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-runtime-release
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.11"
+  UV_VERSION: "0.13.7"
+  LLAMA_TAG: ${{ inputs.llama_tag }}
+  ROCM_VERSION: ${{ inputs.rocm_version }}
+  INPUT_REVISION: ${{ inputs.revision }}
+
+jobs:
+  build-and-release:
+    name: Build offline runtime
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Resolve revision and paths
+        shell: pwsh
+        run: |
+          $rev = if ($env:INPUT_REVISION) { $env:INPUT_REVISION } else { Get-Date -Format "yyyyMMdd-HHmm" }
+          "REVISION=$rev" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WORK=$env:RUNNER_TEMP\bonsai-offline" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OUT=$env:RUNNER_TEMP\bonsai-offline\out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\bonsai-offline" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\bonsai-offline\out" -Force | Out-Null
+
+      - name: Download upstream assets
+        shell: pwsh
+        run: |
+          $base = "https://github.com/PrismML-Eng/llama.cpp/releases/download/$env:LLAMA_TAG"
+          curl.exe -L --retry 3 --fail -o "$env:WORK\hip.zip" "$base/llama-$env:LLAMA_TAG-bin-win-hip-radeon-x64.zip"
+          curl.exe -L --retry 3 --fail -o "$env:WORK\vulkan.zip" "$base/llama-$env:LLAMA_TAG-bin-win-vulkan-x64.zip"
+          curl.exe -L --retry 3 --fail -o "$env:WORK\cpu.zip" "$base/llama-$env:LLAMA_TAG-bin-win-cpu-x64.zip"
+          curl.exe -L --retry 3 --fail -o "$env:WORK\rocm-core.whl" "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_core-$env:ROCM_VERSION-py3-none-win_amd64.whl"
+          foreach ($f in @("hip.zip", "vulkan.zip", "cpu.zip", "rocm-core.whl")) {
+            $p = Join-Path $env:WORK $f
+            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -lt 1000000) { throw "Download failed: $f" }
+            Write-Host "$f $((Get-Item -LiteralPath $p).Length) bytes"
+          }
+
+      - name: Prepare portable Python
+        shell: pwsh
+        run: |
+          uv python install $env:PYTHON_VERSION
+          $py = (uv python find $env:PYTHON_VERSION | Select-Object -First 1).Trim()
+          if (-not $py -or -not (Test-Path -LiteralPath $py)) { throw "uv python find returned no Python" }
+          $pyDir = Split-Path $py -Parent
+          New-Item -ItemType Directory -Path "$env:WORK\python" -Force | Out-Null
+          Copy-Item -Path "$pyDir\*" -Destination "$env:WORK\python" -Recurse -Force
+          Copy-Item -LiteralPath (Get-Command uv).Source -Destination "$env:WORK\uv.exe" -Force
+
+      - name: Build wheelhouses
+        shell: pwsh
+        run: |
+          $wh = "$env:WORK\wheelhouse"
+          New-Item -ItemType Directory -Path "$wh\base", "$wh\webui", "$wh\jupyter" -Force | Out-Null
+
+          # base (model download only)
+          @("huggingface-hub", "certifi>=2026.10.23") | Set-Content -LiteralPath "$env:WORK\req-base.in" -Encoding utf8
+          uv pip compile "$env:WORK\req-base.in" --python-version $env:PYTHON_VERSION -o "$env:WORK\req-base.lock"
+          python -m pip download --only-binary=:all: --dest "$wh\base" -r "$env:WORK\req-base.lock"
+          Get-Content "$env:WORK\req-base.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\base\requirements.txt" -Encoding utf8
+
+          # Open WebUI with CPU torch
+          uv export --frozen --extra webui --no-hashes --no-emit-project -o "$env:WORK\req-webui.in"
+          uv pip compile "$env:WORK\req-webui.in" --python-version $env:PYTHON_VERSION --torch-backend cpu --emit-index-url -o "$env:WORK\req-webui.lock"
+          python -m pip download --only-binary=:all: --dest "$wh\webui" -r "$env:WORK\req-webui.lock"
+          Get-Content "$env:WORK\req-webui.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\webui\requirements.txt" -Encoding utf8
+
+          # Jupyter code interpreter
+          uv pip compile scripts\requirements-jupyter.txt --python-version $env:PYTHON_VERSION --emit-index-url -o "$env:WORK\req-jupyter.lock"
+          python -m pip download --only-binary=:all: --dest "$wh\jupyter" -r "$env:WORK\req-jupyter.lock"
+          Get-Content "$env:WORK\req-jupyter.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\jupyter\requirements.txt" -Encoding utf8
+
+          $bad = Get-ChildItem -Path "$wh\webui" -File | Where-Object { $_.Name -match '^(nvidia|triton|cuda)' }
+          if ($bad) { throw "CUDA wheels leaked into the CPU wheelhouse: $($bad.Name -join ', ')" }
+          foreach ($b in @("base", "webui", "jupyter")) {
+            if (-not (Get-ChildItem -Path "$wh\$b" -Filter *.whl | Select-Object -First 1)) { throw "No wheels in $b" }
+          }
+
+      - name: Stage and split runtime
+        shell: pwsh
+        run: |
+          .\scripts\build_offline_runtime.ps1 `
+            -StageRoot "$env:WORK\stage" `
+            -RepoRoot (Get-Location).Path `
+            -PythonDir "$env:WORK\python" `
+            -UvExe "$env:WORK\uv.exe" `
+            -WheelhouseRoot "$env:WORK\wheelhouse" `
+            -HipZip "$env:WORK\hip.zip" `
+            -VulkanZip "$env:WORK\vulkan.zip" `
+            -CpuZip "$env:WORK\cpu.zip" `
+            -RoCmCoreWheel "$env:WORK\rocm-core.whl" `
+            -LlamaTag "$env:LLAMA_TAG" `
+            -RocmVersion "$env:ROCM_VERSION" `
+            -Revision "$env:REVISION"
+          Copy-Item -Path "$env:WORK\stage\out\*" -Destination $env:OUT -Force
+
+      - name: Publish to GitHub Release
+        if: inputs.publish == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view offline-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create offline-latest --prerelease --title "Bonsai offline runtime" --notes "Windows 11 x64 AMD offline runtime. Download all parts into one folder. See README.txt and manifest.json."
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create release" }
+          }
+          $parts = Get-ChildItem -LiteralPath $env:OUT -Filter "*.zip" | ForEach-Object { $_.FullName }
+          if (-not $parts) { throw "No release parts produced" }
+          gh release upload offline-latest $parts "$env:OUT\SHA256SUMS.txt" --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload release parts" }
+          # Upload the manifest last so a failed upload never points at missing parts.
+          gh release upload offline-latest "$env:OUT\manifest.json" --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload manifest.json" }
+          gh release edit offline-latest --prerelease --title "Bonsai offline runtime" *> $null
+          if ($LASTEXITCODE -ne 0) { throw "Failed to edit release" }
+
+          # Remove older split parts so a user (or the smoke job) cannot mix revisions.
+          $current = @((Get-Content -Raw "$env:OUT\manifest.json" | ConvertFrom-Json).parts)
+          $assets = (gh release view offline-latest --json assets | ConvertFrom-Json).assets
+          foreach ($a in $assets) {
+            if ($a.name -match '^bonsai-offline-runtime-win-x64-amd-.*-part[0-9]+\.zip$' -and $a.name -notin $current) {
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$($a.id)" | Out-Null
+              if ($LASTEXITCODE -ne 0) { Write-Warning "Failed to delete stale asset $($a.name); it will be reaped next run." }
+              else { Write-Host "Removed stale asset: $($a.name)" }
+            }
+          }
+
+  smoke:
+    name: Smoke test published offline runtime
+    needs: build-and-release
+    if: inputs.publish == 'release' && inputs.smoke
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Download release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\smoke\download" -Force | Out-Null
+          for ($i = 0; $i -lt 6; $i++) {
+            gh release download offline-latest --dir "$env:RUNNER_TEMP\smoke\download" --pattern "manifest.json" --clobber
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds 10
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Could not download manifest.json" }
+          $manifest = Get-Content -Raw "$env:RUNNER_TEMP\smoke\download\manifest.json" | ConvertFrom-Json
+          foreach ($part in $manifest.parts) {
+            $ok = $false
+            for ($i = 0; $i -lt 6; $i++) {
+              gh release download offline-latest --dir "$env:RUNNER_TEMP\smoke\download" --pattern $part --clobber
+              if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+              Start-Sleep -Seconds 10
+            }
+            if (-not $ok) { throw "Could not download $part" }
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\smoke\download"
+
+      - name: Extract, bootstrap, verify
+        shell: pwsh
+        run: |
+          $root = "$env:RUNNER_TEMP\smoke\runtime"
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          Get-ChildItem "$env:RUNNER_TEMP\smoke\download" -Filter "*-part1.zip" | ForEach-Object {
+            7z x $_.FullName "-o$root" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Extraction failed: $($_.Name)" }
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\smoke\download" -Filter "*-part2.zip" | ForEach-Object {
+            7z x $_.FullName "-o$root" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Extraction failed: $($_.Name)" }
+          }
+          Push-Location $root
+          try {
+            .\bootstrap.ps1
+            if ($LASTEXITCODE -ne 0) { throw "bootstrap.ps1 failed" }
+            .\verify.ps1
+            if ($LASTEXITCODE -ne 0) { throw "verify.ps1 failed" }
+            $hip = Join-Path $root "bin\hip\llama-server.exe"
+            if (Test-Path -LiteralPath $hip) {
+              & $hip --version
+              if ($LASTEXITCODE -ne 0) { Write-Warning "llama-server --version failed (runner has no AMD GPU); static checks passed." }
+            }
+          } finally { Pop-Location }

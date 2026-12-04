@@ -98,11 +98,15 @@ BRAVE_API_KEY=your_key brave-search-mcp-server --transport http --host 127.0.0.1
 
 Then add it in the UI: **Settings → MCP Client → add** `http://127.0.0.1:8001/mcp`
 (or add an entry to `scripts/webui-config.json`, keeping `"enabled":true` so it's a
-per-chat opt-in). In the **Open WebUI** demo this is wired for you (next section).
+per-chat opt-in). In the **Open WebUI** demo this is wired for you on Linux/macOS and Windows (next section).
 
 ## Tools & MCP in the Open WebUI demo
 
-`./scripts/start_openwebui.sh` seeds a set of **on-by-default** capabilities:
+Windows MVP: `scripts/start_openwebui.ps1` connects Hugging Face, DeepWiki, and
+Parallel Search (keyless). Brave Search MCP is not ported yet; `BONSAI_WEB_SEARCH=brave`
+falls back to Parallel with a warning.
+
+`./scripts/start_openwebui.sh` (or `.\scripts\start_openwebui.ps1` on Windows) seeds a set of **on-by-default** capabilities:
 
 - **weather**, **web fetch**, **demo SQL database** — local Python tools (small schemas).
 - **code interpreter** (server-side Python via Jupyter — plots, pandas, yfinance).
