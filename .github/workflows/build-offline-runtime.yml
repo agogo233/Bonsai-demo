@@ -188,16 +188,20 @@ jobs:
           gh release edit offline-latest --prerelease --title "Bonsai offline runtime" *> $null
           if ($LASTEXITCODE -ne 0) { throw "Failed to edit release" }
 
-          # Remove older split parts so a user (or the smoke job) cannot mix revisions.
+          # Remove older split parts so a user (or the smoke job) cannot mix
+          # revisions. This is best-effort housekeeping: a failure here must not
+          # fail the publish step (the release + current parts are already up).
+          $relId = (gh release view offline-latest --json id | ConvertFrom-Json).id
           $current = @((Get-Content -Raw "$env:OUT\manifest.json" | ConvertFrom-Json).parts)
           $assets = (gh release view offline-latest --json assets | ConvertFrom-Json).assets
           foreach ($a in $assets) {
             if ($a.name -match '^bonsai-offline-runtime-win-x64-amd-.*-part[0-9]+\.zip$' -and $a.name -notin $current) {
-              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$($a.id)" | Out-Null
-              if ($LASTEXITCODE -ne 0) { Write-Warning "Failed to delete stale asset $($a.name); it will be reaped next run." }
+              $del = gh api -X DELETE "repos/${{ github.repository }}/releases/$relId/assets/$($a.id)" 2>&1
+              if ($LASTEXITCODE -ne 0) { Write-Warning "Could not delete stale asset $($a.name): $($del | Out-String -NoNewline)" }
               else { Write-Host "Removed stale asset: $($a.name)" }
             }
           }
+          $LASTEXITCODE = 0
 
   smoke:
     name: Smoke test published offline runtime
@@ -257,4 +261,8 @@ jobs:
               & $hip --version
               if ($LASTEXITCODE -ne 0) { Write-Warning "llama-server --version failed (runner has no AMD GPU); static checks passed." }
             }
-          } finally { Pop-Location }
+           } finally { Pop-Location }
+           # The informational 'llama-server --version' above is not a pass/fail
+           # gate (the runner has no AMD GPU); a non-zero exit there must not fail
+           # the step. bootstrap.ps1 and verify.ps1 throw on real failure above.
+           $LASTEXITCODE = 0
