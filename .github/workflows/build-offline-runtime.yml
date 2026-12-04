@@ -210,6 +210,9 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job has no git checkout, so gh cannot infer the repository
+          # from the working directory; pin it explicitly.
+          GH_REPO: ${{ github.repository }}
         run: |
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\smoke\download" -Force | Out-Null
           for ($i = 0; $i -lt 6; $i++) {
