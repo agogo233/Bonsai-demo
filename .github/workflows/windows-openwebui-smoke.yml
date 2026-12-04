@@ -94,5 +94,9 @@ jobs:
             if (-not $jup) { Write-Warning "Jupyter did not accept TCP on 8888; startup log follows." }
             Write-Host "Open WebUI + llama-server + Jupyter smoke passed."
           } finally {
-            & taskkill /PID $p.Id /T /F 2>$null | Out-Null
+            # Best-effort cleanup; a failing taskkill (process tree already gone)
+            # must not make the step exit non-zero. Real failures throw in the
+            # try block and still fail the step regardless of this.
+            try { & taskkill /PID $p.Id /T /F 2>$null | Out-Null } catch {}
+            $LASTEXITCODE = 0
           }
