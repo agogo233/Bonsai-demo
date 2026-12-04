@@ -102,10 +102,13 @@ jobs:
           python -m pip download --only-binary=:all: --dest "$wh\base" -r "$env:WORK\req-base.lock"
           Get-Content "$env:WORK\req-base.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\base\requirements.txt" -Encoding utf8
 
-          # Open WebUI with CPU torch
+          # Open WebUI with CPU torch. The cpu backend resolves torch to a
+          # "+cpu" local-version build that only exists on PyTorch's CPU wheel
+          # index, so pip download must be pointed there (the lock's index
+          # header only carries PyPI).
           uv export --frozen --extra webui --no-hashes --no-emit-project -o "$env:WORK\req-webui.in"
           uv pip compile "$env:WORK\req-webui.in" --python-version $env:PYTHON_VERSION --torch-backend cpu --emit-index-url -o "$env:WORK\req-webui.lock"
-          python -m pip download --only-binary=:all: --dest "$wh\webui" -r "$env:WORK\req-webui.lock"
+          python -m pip download --only-binary=:all: --dest "$wh\webui" -r "$env:WORK\req-webui.lock" --extra-index-url https://download.pytorch.org/whl/cpu
           Get-Content "$env:WORK\req-webui.lock" | Where-Object { $_ -notmatch '^--(index|extra-index|find-links)' } | Set-Content -LiteralPath "$wh\webui\requirements.txt" -Encoding utf8
 
           # Jupyter code interpreter
